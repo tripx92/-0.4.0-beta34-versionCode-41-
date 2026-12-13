@@ -1,342 +1,200 @@
 package com.minidaw.app
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+import kotlin.math.*
 
+/** Кнопка: тап и долгое нажатие (на кнопках CLIPPER / LIMITER мастера: тап - bypass, удержание - окно плагина). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MasterOptionRow(
-    items: List<String>,
-    selectedIndex: Int,
-    accent: Color,
-    onSelect: (Int) -> Unit
-) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        items.forEachIndexed { index, label ->
-            val active = index == selectedIndex
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (active) accent.copy(alpha = 0.28f) else Color(0xFF1F242D))
-                    .border(
-                        width = 1.dp,
-                        color = if (active) accent else Color(0xFF394252),
-                        shape = RoundedCornerShape(4.dp)
-                    )
-                    .clickable { onSelect(index) }
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    color = if (active) Color.White else Color(0xFFB8C2D4),
-                    fontSize = 10.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
-        }
+fun LongBtn(text: String, on: Boolean, modifier: Modifier, color: Color, onLong: () -> Unit, onClick: () -> Unit) {
+    Box(modifier.clip(RoundedCornerShape(2.dp)).background(if (on) color else Pal.btn).combinedClickable(onClick = onClick, onLongClick = onLong), contentAlignment = Alignment.Center) {
+        Text(text, fontSize = 10.sp, color = if (on) Color.Black else Pal.text, maxLines = 1)
     }
 }
 
+// Передаточная функция клиппера (должна совпадать с mclip::shape в MasterClipper.h)
+fun clipShape(u: Float, mode: Int, k: Float): Float {
+    val au = abs(u); val s = if (u < 0f) -1f else 1f
+    if (mode == 0 || k < 0.01f) return if (au > 1f) s else u
+    if (mode == 3) { val kp = max(0.35f, k); val kn = 0.25f * kp + 0.05f; val kk = if (u >= 0f) kp else kn; val a = 1f - kk; return if (au <= a) u else s * (a + kk * tanh((au - a) / kk)) }
+    if (mode == 1) { val a = 1f - k; return if (au <= a) u else s * (a + k * tanh((au - a) / k)) }
+    val a = 1f - k; val b = 1f + k; if (au <= a) return u; if (au >= b) return s
+    val w = b - a; val t = (au - a) / w; val t2 = t * t; val t3 = t2 * t; val t4 = t3 * t; val t5 = t4 * t
+    val h00 = 1f - 10f * t3 + 15f * t4 - 6f * t5; val h10 = t - 6f * t3 + 8f * t4 - 3f * t5; val h01 = 10f * t3 - 15f * t4 + 6f * t5
+    return s * (a * h00 + w * h10 + h01)
+}
+
+/** Ручка с диапазоном lo..hi (линейная или логарифмическая), плашкой значения и ручным вводом по тапу на плашку. */
 @Composable
-fun ClipperPanel(
-    enabled: Boolean,
-    drive: Float,
-    ceiling: Float,
-    mix: Float,
-    mode: Int,
-    oversample: Int,
-    onToggle: (Boolean) -> Unit,
-    onDrive: (Float) -> Unit,
-    onCeiling: (Float) -> Unit,
-    onMix: (Float) -> Unit,
-    onMode: (Int) -> Unit,
-    onOversample: (Int) -> Unit
-) {
-    val accent = Color(0xFFFF8A3D)
-    Column(
-        modifier = Modifier
-            .width(248.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFF171B22))
-            .border(1.dp, if (enabled) accent.copy(alpha = 0.7f) else Color(0xFF2E3542), RoundedCornerShape(6.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "MASTER CLIPPER",
-                color = if (enabled) accent else Color(0xFF8C96A8),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (enabled) accent else Color(0xFF2A313D))
-                    .clickable { onToggle(!enabled) }
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = if (enabled) "ON" else "BYP",
-                    color = if (enabled) Color.Black else Color(0xFFB8C2D4),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
+private fun FxKnob(label: String, v: Float, lo: Float, hi: Float, unit: String, dec: Int, color: Color, log: Boolean = false, def: Float, step: Float = 1f, onSet: (Float) -> Unit) {
+    fun toN(x: Float) = if (log) (ln(x.coerceIn(lo, hi) / lo) / ln(hi / lo)) else ((x - lo) / (hi - lo))
+    fun fromN(n: Float) = if (log) lo * (hi / lo).pow(n.coerceIn(0f, 1f)) else lo + n.coerceIn(0f, 1f) * (hi - lo)
+    Knob(label, toN(v).coerceIn(0f, 1f), String.format(java.util.Locale.US, "%.${dec}f", v) + unit, color, { onSet(fromN(it)) }, default = toN(def),
+        edit = NumEdit(v, lo, hi, unit, dec, step, step / 10f, listOf("Default" to { _: Float -> def })) { onSet(it) }, knob = 46.dp)
+}
 
-        MasterOptionRow(
-            items = listOf("Soft", "Hard", "Cubic", "Tape"),
-            selectedIndex = mode.coerceIn(0, 3),
-            accent = accent,
-            onSelect = onMode
-        )
+@Composable
+private fun Chips(labels: List<String>, sel: Int, color: Color = Pal.orange, onSel: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        labels.forEachIndexed { i, n -> Btn(n, i == sel, Modifier.height(26.dp).widthIn(min = 38.dp), color) { onSel(i) } }
+    }
+}
 
-        MasterOptionRow(
-            items = listOf("1x OS", "2x OS", "4x OS"),
-            selectedIndex = oversample.coerceIn(0, 2),
-            accent = accent,
-            onSelect = onOversample
-        )
-
-        Spacer(Modifier.height(2.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Knob(
-                label = "Drive",
-                value = drive,
-                range = 0f..1f,
-                accent = accent,
-                format = { "${"%.1f".format(it * 24f)} dB" },
-                onChange = onDrive
-            )
-            Knob(
-                label = "Ceiling",
-                value = ceiling,
-                range = 0f..1f,
-                accent = accent,
-                format = { "${"%.1f".format(-12f + it * 12f)} dB" },
-                onChange = onCeiling
-            )
-            Knob(
-                label = "Mix",
-                value = mix,
-                range = 0f..1f,
-                accent = accent,
-                format = { "${(it * 100).toInt()}%" },
-                onChange = onMix
-            )
+/** Опрос метров ~30 Гц: история для бегущих графиков (окно плагина и карточки Master в Detail View). */
+@Composable
+fun MfxPoller(ui: UiState, key: Int) {
+    LaunchedEffect(key) {
+        ui.refreshMfx(); Native.analyzerEnable(true)
+        val m = FloatArray(16)
+        while (true) {
+            Native.masterFxMeters(m)
+            val p = ui.mfxPos; val tr = ui.mfxTr
+            tr[0][p] = m[0]; tr[1][p] = m[1]; tr[2][p] = m[4]; tr[3][p] = max(m[5], m[6]); tr[4][p] = m[3]
+            ui.mfxClipDb = if (m[2] < 0f) m[2] else ui.mfxClipDb * 0.9f
+            ui.mfxPos = (p + 1) % 240; ui.mfxRev++
+            delay(33)
         }
     }
 }
 
 @Composable
-fun LimiterPanel(
-    enabled: Boolean,
-    gain: Float,
-    ceiling: Float,
-    release: Float,
-    lookahead: Float,
-    truePeak: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onGain: (Float) -> Unit,
-    onCeiling: (Float) -> Unit,
-    onRelease: (Float) -> Unit,
-    onLookahead: (Float) -> Unit,
-    onTruePeak: (Boolean) -> Unit
-) {
-    val accent = Color(0xFFFF4D6D)
-    Column(
-        modifier = Modifier
-            .width(292.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFF171B22))
-            .border(1.dp, if (enabled) accent.copy(alpha = 0.7f) else Color(0xFF2E3542), RoundedCornerShape(6.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "MASTER LIMITER",
-                color = if (enabled) accent else Color(0xFF8C96A8),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (truePeak) Color(0xFF2563EB) else Color(0xFF2A313D))
-                        .clickable { onTruePeak(!truePeak) }
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (truePeak) "ISP ON" else "ISP OFF",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (enabled) accent else Color(0xFF2A313D))
-                        .clickable { onToggle(!enabled) }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (enabled) "ON" else "BYP",
-                        color = if (enabled) Color.White else Color(0xFFB8C2D4),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+fun MasterFxWindow(ui: UiState) {
+    val which = ui.mfxWin; if (which == 0) return
+    MfxPoller(ui, which)
+    Dialog(onDismissRequest = { ui.mfxWin = 0 }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxWidth(0.97f).fillMaxHeight(0.94f).clip(RoundedCornerShape(6.dp)).background(Pal.panel).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val on = if (which == 1) ui.project[19] > 0.5f else ui.project[14] > 0.5f
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (which == 1) "MASTER CLIPPER" else "MASTER LIMITER", color = if (which == 1) Pal.orange else Pal.green, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Btn("◀▶", false, Modifier.width(40.dp).height(28.dp), Pal.blue) { ui.mfxWin = if (which == 1) 2 else 1; ui.refreshMfx() }
+                Btn(if (on) "ON" else "BYPASS", on, Modifier.width(66.dp).height(28.dp), if (which == 1) Pal.orange else Pal.green) { ui.setMaster(if (which == 1) 7 else 3, if (on) 0f else 1f) }
+                Btn("✕", false, Modifier.width(34.dp).height(28.dp), Pal.red) { ui.mfxWin = 0 }
             }
-        }
-
-        Spacer(Modifier.height(2.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Knob(
-                label = "Gain",
-                value = gain,
-                range = 0f..1f,
-                accent = accent,
-                format = { "+${"%.1f".format(it * 24f)} dB" },
-                onChange = onGain
-            )
-            Knob(
-                label = "Ceiling",
-                value = ceiling,
-                range = 0f..1f,
-                accent = accent,
-                format = { "${"%.1f".format(-6f + it * 6f)} dB" },
-                onChange = onCeiling
-            )
-            Knob(
-                label = "Release",
-                value = release,
-                range = 0f..1f,
-                accent = accent,
-                format = { "${(10 + it * 490).toInt()} ms" },
-                onChange = onRelease
-            )
-            Knob(
-                label = "Lookahead",
-                value = lookahead,
-                range = 0f..1f,
-                accent = accent,
-                format = { "${"%.1f".format(it * 5f)} ms" },
-                onChange = onLookahead
-            )
+            if (which == 1) ClipperPanel(ui) else LimiterPanel(ui)
         }
     }
 }
-plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-}
 
-android {
-    namespace = "com.minidaw.app"
-    compileSdk = 35
-
-    defaultConfig {
-        applicationId = "com.minidaw.app"
-        minSdk = 26
-        targetSdk = 35
-        versionCode = 42
-        versionName = "0.4.0-beta35"
-
-        ndk {
-            abiFilters += listOf("arm64-v8a")
+@Composable
+fun ColumnScope.ClipperPanel(ui: UiState) {
+    val f = ui.mfx
+    val mode = f[6].toInt(); val k = f[3]; val ceil = f[1]
+    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // передаточная кривая
+        Canvas(Modifier.weight(0.8f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(Color(0xFF0E1014))) {
+            val w = size.width; val h = size.height; val c = Offset(w / 2f, h / 2f); val sc = min(w, h) * 0.45f
+            drawLine(Color(0xFF2B2F38), Offset(0f, c.y), Offset(w, c.y), 1f); drawLine(Color(0xFF2B2F38), Offset(c.x, 0f), Offset(c.x, h), 1f)
+            drawLine(Color(0xFF3A3F4A), Offset(c.x - sc, c.y + sc), Offset(c.x + sc, c.y - sc), 1f)
+            val range = 2.0f   // вход -2..+2 от Ceiling
+            val path = Path(); var first = true
+            for (i in 0..160) { val u = -range + 2f * range * i / 160f; val y = clipShape(u, mode, k)
+                val px = c.x + u / range * sc; val py = c.y - y * sc / 1f * 1f
+                if (first) { path.moveTo(px, py); first = false } else path.lineTo(px, py) }
+            drawPath(path, Pal.orange, style = Stroke(2.5f))
+            drawLine(Pal.red.copy(alpha = 0.6f), Offset(c.x - sc, c.y - sc), Offset(c.x + sc, c.y - sc), 1f)
         }
-        externalNativeBuild {
-            cmake {
-                cppFlags += listOf("-std=c++20", "-O3", "-ffast-math", "-Wall")
-                arguments += listOf("-DANDROID_STL=c++_shared")
+        // бегущая волна: до клиппера (серо-синий), после (оранжевый), линия Ceiling
+        Canvas(Modifier.weight(1.6f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(Color(0xFF0E1014))) {
+            ui.mfxRev
+            val w = size.width; val h = size.height; val mid = h / 2f; val n = 240; val bw = w / n
+            val gIn = 10f.pow(f[0] / 20f)
+            fun yOf(a: Float) = (a * 0.5f).coerceIn(0f, 0.5f) * h * 0.9f   // шкала: 1.0 = 90% полувысоты (0 dBFS на 0.45h)
+            for (i in 0 until n) {
+                val idx = (ui.mfxPos + i) % n
+                val pre = ui.mfxTr[0][idx] * 1f; val post = ui.mfxTr[1][idx]
+                val x = i * bw
+                drawRect(Color(0xFF5B7A99), Offset(x, mid - yOf(pre) / 0.9f * 0.9f), Size(bw + 0.5f, 2f * yOf(pre) / 0.9f * 0.9f))
+                drawRect(Pal.orange, Offset(x, mid - yOf(post)), Size(bw + 0.5f, 2f * yOf(post)))
             }
+            val cl = 10f.pow(ceil / 20f); val cy = yOf(cl)
+            drawLine(Pal.red, Offset(0f, mid - cy), Offset(w, mid - cy), 1.5f); drawLine(Pal.red, Offset(0f, mid + cy), Offset(w, mid + cy), 1.5f)
+            drawContext.canvas.nativeCanvas.drawText("Clipped: ${String.format(java.util.Locale.US, "%.1f", ui.mfxClipDb)} dB", 8f, 18f, android.graphics.Paint().apply { color = 0xFFFFFFFF.toInt(); textSize = 28f; isAntiAlias = true })
         }
     }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-        }
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-    buildFeatures {
-        compose = true
-        prefab = true
-    }
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-    packaging {
-        jniLibs {
-            useLegacyPackaging = true
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FxKnob("Input", f[0], -12f, 24f, " dB", 1, Pal.blue, def = 0f, step = 0.5f) { ui.setMfx(0, 0, it) }
+        FxKnob("Ceiling", f[1], -12f, 0f, " dB", 1, Pal.red, def = -0.3f, step = 0.1f) { ui.setMfx(0, 1, it) }
+        FxKnob("Output", f[2], -12f, 12f, " dB", 1, Pal.green, def = 0f, step = 0.5f) { ui.setMfx(0, 2, it) }
+        FxKnob("Softness", f[3] * 100f, 0f, 100f, " %", 0, Pal.orange, def = 50f, step = 1f) { ui.setMfx(0, 3, it / 100f) }
+        FxKnob("Mix", f[4] * 100f, 0f, 100f, " %", 0, Pal.yellow, def = 100f, step = 1f) { ui.setMfx(0, 4, it / 100f) }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Chips(listOf("Hard", "Soft Classic", "Soft Pro", "Tube/Tape"), mode) { ui.setMfx(0, 6, it.toFloat()) }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("OS", color = Pal.dim, fontSize = 10.sp)
+                Chips(listOf("1x", "2x", "4x"), when (f[7].toInt()) { 4 -> 2; 2 -> 1; else -> 0 }, Pal.blue) { ui.setMfx(0, 7, floatArrayOf(1f, 2f, 4f)[it]) }
+                Btn("Link", f[5] > 0.5f, Modifier.width(44.dp).height(26.dp), Pal.green) { ui.setMfx(0, 5, if (f[5] > 0.5f) 0f else 1f) }
+            }
+            Text(L("HQ Render: при экспорте всегда 4x", "HQ Render: always 4x on export"), color = Pal.dim, fontSize = 9.sp)
         }
     }
 }
 
-dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
-    implementation(composeBom)
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("com.google.oboe:oboe:1.9.0")
+@Composable
+fun ColumnScope.LimiterPanel(ui: UiState) {
+    val f = ui.mfx; val st = f[23].toInt()
+    var stats by remember { mutableStateOf(FloatArray(32)) }
+    LaunchedEffect(Unit) { while (true) { val s = FloatArray(32); Native.metersStats(s); stats = s; delay(200) } }
+    fun db(x: Float) = if (x > 1e-6f) 20f * log10(x) else -99f
+    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(Modifier.weight(1.8f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(Color(0xFF0E1014))) {
+            ui.mfxRev
+            val w = size.width; val h = size.height; val n = 240; val bw = w / n; val mid = h / 2f
+            fun yOf(a: Float) = a.coerceIn(0f, 1.2f) * h * 0.45f
+            for (i in 0 until n) {
+                val idx = (ui.mfxPos + i) % n; val x = i * bw
+                val pin = ui.mfxTr[2][idx]; val pout = ui.mfxTr[3][idx]
+                drawRect(Color(0xFF5B7A99), Offset(x, mid - yOf(pin)), Size(bw + 0.5f, 2f * yOf(pin)))
+                drawRect(Pal.green.copy(alpha = 0.9f), Offset(x, mid - yOf(pout)), Size(bw + 0.5f, 2f * yOf(pout)))
+            }
+            val path = Path(); var first = true
+            for (i in 0 until n) { val gr = ui.mfxTr[4][(ui.mfxPos + i) % n].coerceIn(-24f, 0f); val y = -gr / 24f * h * 0.5f; val x = i * bw; if (first) { path.moveTo(x, y); first = false } else path.lineTo(x, y) }
+            drawPath(path, Pal.red, style = Stroke(2.5f))
+            val cy = yOf(10f.pow(f[17] / 20f)); drawLine(Color(0x88FFFFFF), Offset(0f, mid - cy), Offset(w, mid - cy), 1f); drawLine(Color(0x88FFFFFF), Offset(0f, mid + cy), Offset(w, mid + cy), 1f)
+        }
+        Column(Modifier.weight(0.8f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val gr = ui.mfxTr[4][(ui.mfxPos + 239) % 240]
+            Box(Modifier.fillMaxWidth().height(12.dp).background(Color(0xFF0E1014))) { Box(Modifier.fillMaxHeight().fillMaxWidth((-gr / 24f).coerceIn(0f, 1f)).background(Pal.red)) }
+            Text("GR ${String.format(java.util.Locale.US, "%.1f", gr)} dB", color = Pal.red, fontSize = 11.sp)
+            val last = (ui.mfxPos + 239) % 240; val o = ui.mfxTr[3][last]
+            Text("Out ${String.format(java.util.Locale.US, "%.1f", db(o))} dBTP", color = Pal.text, fontSize = 11.sp)
+            Text("M ${String.format(java.util.Locale.US, "%.1f", stats[0])}  S ${String.format(java.util.Locale.US, "%.1f", stats[1])} LUFS", color = Pal.dim, fontSize = 10.sp)
+            Text("I ${String.format(java.util.Locale.US, "%.1f", stats[2])} LUFS   LRA ${String.format(java.util.Locale.US, "%.1f", stats[11])}", color = Pal.dim, fontSize = 10.sp)
+            Text("TP ${String.format(java.util.Locale.US, "%.1f", stats[3])} dBTP", color = Pal.dim, fontSize = 10.sp)
+            Btn("RESET", false, Modifier.fillMaxWidth().height(24.dp), Pal.red) { Native.analyzerReset() }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FxKnob("Gain", f[16], 0f, 30f, " dB", 1, Pal.blue, def = 0f, step = 0.5f) { ui.setMfx(1, 0, it) }
+        FxKnob("Ceiling", f[17], -12f, 0f, " dB", 1, Pal.red, def = -0.3f, step = 0.1f) { ui.setMfx(1, 1, it) }
+        FxKnob("Lookahead", f[18], 0.1f, 10f, " ms", 1, Pal.green, log = true, def = 2f, step = 0.1f) { ui.setMfx(1, 2, it) }
+        FxKnob("Attack", f[19], 1f, 500f, " ms", 0, Pal.orange, log = true, def = 2f, step = 1f) { ui.setMfx(1, 3, it) }
+        FxKnob("Release", f[20], 10f, 1000f, " ms", 0, Pal.yellow, log = true, def = 120f, step = 5f) { ui.setMfx(1, 4, it) }
+        FxKnob("Link Tr", f[21] * 100f, 0f, 100f, " %", 0, Pal.blue, def = 100f) { ui.setMfx(1, 5, it / 100f) }
+        FxKnob("Link Rel", f[22] * 100f, 0f, 100f, " %", 0, Pal.blue, def = 100f) { ui.setMfx(1, 6, it / 100f) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Chips(listOf("Transparent", "Punchy", "Dynamic", "Allround", "Aggressive", "Modern", "Bus", "Safe"), st, Pal.green) { ui.setMfx(1, 7, it.toFloat()) }
+        Btn("True Peak", f[24] > 0.5f, Modifier.width(66.dp).height(26.dp), Pal.green) { ui.setMfx(1, 8, if (f[24] > 0.5f) 0f else 1f) }
+        Btn("1:1", f[25] > 0.5f, Modifier.width(36.dp).height(26.dp), Pal.yellow) { ui.setMfx(1, 9, if (f[25] > 0.5f) 0f else 1f) }
+        Btn("DC", f[26] > 0.5f, Modifier.width(36.dp).height(26.dp), Pal.blue) { ui.setMfx(1, 10, if (f[26] > 0.5f) 0f else 1f) }
+    }
+    Text(L("Attack ограничен Lookahead (гарантия brickwall). 1:1 - прослушивание без входного усиления.", "Attack is capped by Lookahead (brickwall guarantee). 1:1 auditions without the input gain."), color = Pal.dim, fontSize = 9.sp)
 }
